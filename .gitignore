@@ -15,3 +15,8 @@ Thumbs.db
 # Chroma DB files (rebuilt by ingest — don't commit them)
 vectorstore/*
 !vectorstore/.gitkeep
+
+# Keep folder, ignore real source docs
+data/raw/*
+!data/raw/.gitkeep
+!data/raw/sample_*.txt
