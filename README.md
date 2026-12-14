@@ -1,9 +1,195 @@
 # HK Regulatory RAG
 
-Local Retrieval-Augmented Generation system for Hong Kong banking regulatory documents (HKMA + Banking Ordinance).
+A **private, local** Retrieval-Augmented Generation (RAG) assistant for Hong Kong banking regulatory documents (HKMA circulars / Supervisory Policy Manual style material, and Banking Ordinance content).
+
+Ask a question in the terminal → the app retrieves relevant document chunks → a local LLM answers **with source citations**.
+
+Nothing is sent to cloud LLM APIs. Models run on your machine via [Ollama](https://ollama.com).
+
+> **Note:** The sample file in `data/raw/` is a **fictional training excerpt**, not official HKMA text. Replace it with real documents for real use. This tool does not give legal advice.
+
+---
+
+## Stack
+
+| Layer | Tool | Role |
+|-------|------|------|
+| Language | Python 3.10+ | Application code |
+| LLM | Ollama + `llama3.2` | Writes answers |
+| Embeddings | Ollama + `nomic-embed-text` | Turns text into vectors for search |
+| Orchestration | LlamaIndex | Load → chunk → index → query |
+| Vector store | Chroma (local disk) | Stores embeddings under `vectorstore/` |
+| PDF parsing | PyMuPDF | Listed for later (text/markdown only for now) |
+| UI | Streamlit | Planned |
+
+---
+
+## Project layout
+
+```text
+hk-regulatory-rag/
+├── data/raw/                 # Put source documents here (.txt / .md for now)
+│   └── sample_hkma_liquidity.txt
+├── vectorstore/              # Chroma DB (gitignored; created by ingest)
+├── src/
+│   ├── __init__.py           # Marks src as a Python package
+│   ├── config.py             # Paths, model names, chunk settings
+│   ├── ingest.py             # Load docs → embed → save to Chroma
+│   └── query.py              # Ask questions + print citations
+├── requirements.txt
+├── .gitignore
+├── .env                      # Optional local secrets (not committed)
+└── README.md
+```
+
+---
+
+## How it works
+
+1. **Ingest** — read files from `data/raw/` → split into overlapping chunks → embed with `nomic-embed-text` → store vectors in Chroma (`vectorstore/`).
+2. **Query** — embed your question → find the most similar chunks → send those chunks + the question to `llama3.2` → print the answer and source snippets.
+
+You do **not** run `config.py` by itself. `ingest.py` and `query.py` import settings from it.
+
+---
 
 ## Setup
-1. Install Ollama and pull models
-2. Create virtual environment and install requirements
-3. Add documents to `data/raw/`
-4. Run ingest, then query
+
+### Prerequisites
+
+- Python 3.10 or newer
+- [Ollama](https://ollama.com) installed and running
+
+### 1. Pull Ollama models
+
+```bash
+ollama pull llama3.2
+ollama pull nomic-embed-text
+```
+
+Check they are installed:
+
+```bash
+ollama list
+```
+
+### 2. Create a virtual environment and install packages
+
+**Mac / Linux:**
+
+```bash
+cd hk-regulatory-rag
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+**Windows (PowerShell):**
+
+```powershell
+cd hk-regulatory-rag
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+You should see `(.venv)` in your terminal prompt when the environment is active.
+
+### 3. Add documents
+
+Place `.txt` or `.md` files in `data/raw/`.
+
+A sample file is already included:
+
+- `data/raw/sample_hkma_liquidity.txt`
+
+---
+
+## Usage
+
+Always run commands from the **project root**, with the venv activated and Ollama running.
+
+### Index documents
+
+```bash
+python -m src.ingest
+```
+
+Re-run this whenever you add, edit, or remove files in `data/raw/`. Each run rebuilds the Chroma collection so you do not get duplicate chunks.
+
+### Ask questions
+
+```bash
+python -m src.query
+```
+
+Example questions:
+
+- What is the Liquidity Coverage Ratio expectation?
+- Who approves the liquidity risk management strategy?
+
+Type `quit`, `exit`, or `q` to stop.
+
+**First answer can be slow** on a MacBook Air while `llama3.2` loads into memory. If it times out, warm up the model first:
+
+```bash
+ollama run llama3.2 "hello"
+```
+
+Then run `python -m src.query` again.
+
+---
+
+## Configuration
+
+Edit `src/config.py` to change:
+
+| Setting | Meaning |
+|---------|---------|
+| `DATA_DIR` | Where source documents live |
+| `VECTORSTORE_DIR` | Where Chroma saves data |
+| `LLM_MODEL` / `EMBED_MODEL` | Ollama model names |
+| `OLLAMA_BASE_URL` | Default `http://localhost:11434` |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | How text is split |
+| `SIMILARITY_TOP_K` | How many chunks are retrieved per question |
+
+---
+
+## Troubleshooting
+
+| Problem | What to try |
+|---------|-------------|
+| `ModuleNotFoundError` | Activate `.venv`, then `pip install -r requirements.txt` |
+| `collection not found` / empty store | Run `python -m src.ingest` first |
+| `httpx.ReadTimeout` | Wait longer, or run `ollama run llama3.2 "hello"` to warm up |
+| `pull model manifest: file does not exist` | Check the model name spelling (`llama3.2`, not `llam3.2`) |
+| Ollama connection errors | Confirm Ollama is running: `curl http://localhost:11434/api/tags` |
+
+---
+
+## Git notes
+
+**Do commit:** source code, `requirements.txt`, `.gitignore`, README, sample `.txt` docs you want shared.
+
+**Do not commit:**
+
+- `.venv/`
+- `.env` (secrets)
+- `vectorstore/` contents (regenerated by ingest)
+
+---
+
+## Roadmap
+
+- [x] Project scaffold
+- [x] Minimal text RAG pipeline (ingest + query + citations)
+- [ ] PDF ingest with PyMuPDF
+- [ ] Richer citation metadata (title, section, page)
+- [ ] Streamlit chat UI
+- [ ] Simple evaluation set (fixed questions + expected sources)
+
+---
+
+## License / disclaimer
+
+For personal learning and internal experimentation. Always verify answers against official HKMA / Ordinance publications before relying on them for compliance or legal decisions.
