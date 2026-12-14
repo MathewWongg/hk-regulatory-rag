@@ -1,0 +1,30 @@
+HKMA Supervisory Policy Manual — LM-1 (sample excerpt for local RAG testing)
+NOTE: This is a short fictionalised training sample, not an official HKMA text.
+
+1. Purpose
+This module sets out the Hong Kong Monetary Authority's expectations on
+liquidity risk management for authorized institutions (AIs).
+
+2. Liquidity risk
+Liquidity risk is the risk that an AI is unable to meet its obligations as
+they fall due without incurring unacceptable losses. Sound liquidity risk
+management is essential to the safety and soundness of an AI.
+
+3. Governance
+The Board of Directors should approve a liquidity risk management strategy
+and risk tolerance that are appropriate to the AI's business model. Senior
+management should implement policies, procedures, and limits consistent
+with that strategy.
+
+4. Liquidity Coverage Ratio (LCR)
+AIs designated as Category 1 institutions are expected to maintain a
+Liquidity Coverage Ratio of at least 100% on an ongoing basis, unless
+otherwise agreed with the HKMA. The LCR is designed to ensure that an AI
+holds sufficient high-quality liquid assets (HQLA) to survive a significant
+stress scenario lasting 30 calendar days.
+
+5. Reporting
+AIs should report liquidity positions to the HKMA in accordance with the
+applicable returns and timelines. Material breaches of internal liquidity
+limits should be escalated promptly to senior management and, where
+required, notified to the HKMA.
