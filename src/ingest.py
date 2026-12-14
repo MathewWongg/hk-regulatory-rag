@@ -1,8 +1,12 @@
 """
 Ingest documents from data/raw/ into a local Chroma vector store.
 
+Supports:
+  - .txt / .md  (plain text)
+  - .pdf        (extracted with PyMuPDF, one LlamaIndex Document per page)
+
 Flow:
-  1. Load .txt / .md files
+  1. Load files from data/raw/
   2. Split into overlapping chunks
   3. Embed each chunk with Ollama (nomic-embed-text)
   4. Save vectors under vectorstore/
@@ -16,7 +20,14 @@ from __future__ import annotations
 import sys
 
 import chromadb
-from llama_index.core import Settings, SimpleDirectoryReader, StorageContext, VectorStoreIndex
+import pymupdf
+from llama_index.core import (
+    Document,
+    Settings,
+    SimpleDirectoryReader,
+    StorageContext,
+    VectorStoreIndex,
+)
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.vector_stores.chroma import ChromaVectorStore
@@ -40,24 +51,81 @@ def configure_embedding() -> None:
     )
 
 
-def load_documents():
-    """Read every .txt / .md file in data/raw/."""
-    if not DATA_DIR.exists():
-        print(f"ERROR: data folder not found: {DATA_DIR}")
-        sys.exit(1)
+def load_text_documents() -> list[Document]:
+    """Read .txt / .md files with LlamaIndex's folder reader."""
+    paths = list(DATA_DIR.glob("*.txt")) + list(DATA_DIR.glob("*.md"))
+    if not paths:
+        return []
 
     reader = SimpleDirectoryReader(
         input_dir=str(DATA_DIR),
         required_exts=[".txt", ".md"],
         recursive=False,
     )
-    documents = reader.load_data()
+    return reader.load_data()
 
-    if not documents:
-        print(f"ERROR: no .txt or .md files found in {DATA_DIR}")
+
+def load_pdf_documents() -> list[Document]:
+    """
+    Read PDFs with PyMuPDF.
+
+    Each page becomes one Document so citations can show file + page number.
+    Empty pages are skipped.
+    """
+    documents: list[Document] = []
+
+    for pdf_path in sorted(DATA_DIR.glob("*.pdf")):
+        doc = pymupdf.open(pdf_path)
+        page_count = doc.page_count
+        pages_kept = 0
+        try:
+            for page_index, page in enumerate(doc):
+                text = page.get_text("text").strip()
+                if not text:
+                    continue
+
+                # page_index is 0-based; store 1-based page for humans
+                page_number = page_index + 1
+                documents.append(
+                    Document(
+                        text=text,
+                        metadata={
+                            "file_name": pdf_path.name,
+                            "file_path": str(pdf_path),
+                            "page_label": str(page_number),
+                            "page": page_number,
+                            "file_type": "pdf",
+                        },
+                    )
+                )
+                pages_kept += 1
+        finally:
+            doc.close()
+
+        print(f"  PDF: {pdf_path.name} ({page_count} pages, {pages_kept} with text)")
+
+    return documents
+
+
+def load_documents() -> list[Document]:
+    """Load all supported files under data/raw/."""
+    if not DATA_DIR.exists():
+        print(f"ERROR: data folder not found: {DATA_DIR}")
         sys.exit(1)
 
-    print(f"Loaded {len(documents)} document(s) from {DATA_DIR}")
+    text_docs = load_text_documents()
+    pdf_docs = load_pdf_documents()
+    documents = text_docs + pdf_docs
+
+    if not documents:
+        print(f"ERROR: no .txt, .md, or .pdf files found in {DATA_DIR}")
+        sys.exit(1)
+
+    print(
+        f"Loaded {len(documents)} document unit(s) "
+        f"({len(text_docs)} text file(s), {len(pdf_docs)} PDF page(s)) "
+        f"from {DATA_DIR}"
+    )
     return documents
 
 
@@ -107,7 +175,7 @@ def main() -> None:
     print("Done.")
     print(f"Saved to: {VECTORSTORE_DIR}")
     print(f"Collection: {COLLECTION_NAME}")
-    print("Next step: we will write src/query.py")
+    print("Next: python -m src.query")
 
 
 if __name__ == "__main__":

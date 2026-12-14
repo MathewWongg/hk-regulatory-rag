@@ -79,6 +79,8 @@ def print_citations(response) -> None:
     for i, node in enumerate(response.source_nodes, start=1):
         meta = node.node.metadata or {}
         file_name = meta.get("file_name") or meta.get("filename") or "unknown"
+        page = meta.get("page") or meta.get("page_label")
+        page_text = f", page {page}" if page not in (None, "") else ""
         score = node.score
         score_text = f"{score:.3f}" if isinstance(score, (int, float)) else "n/a"
 
@@ -86,7 +88,7 @@ def print_citations(response) -> None:
         if len(snippet) > 180:
             snippet = snippet[:180] + "..."
 
-        print(f"[{i}] {file_name}  (score={score_text})")
+        print(f"[{i}] {file_name}{page_text}  (score={score_text})")
         print(f"    {snippet}")
     print("---------------")
 
