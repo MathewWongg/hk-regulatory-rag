@@ -2,7 +2,7 @@
 
 A **private, local** Retrieval-Augmented Generation (RAG) assistant for Hong Kong banking regulatory documents (HKMA circulars / Supervisory Policy Manual style material, and Banking Ordinance content).
 
-Ask a question in the terminal → the app retrieves relevant document chunks → a local LLM answers **with source citations** (filename + page for PDFs).
+Ask a question in the **terminal** or **Streamlit chat UI** → the app retrieves relevant document chunks → a local LLM answers **with source citations** (filename + page for PDFs).
 
 Nothing is sent to cloud LLM APIs. Models run on your machine via [Ollama](https://ollama.com).
 
@@ -20,7 +20,7 @@ Nothing is sent to cloud LLM APIs. Models run on your machine via [Ollama](https
 | Orchestration | LlamaIndex | Load → chunk → index → query |
 | Vector store | Chroma (local disk) | Stores embeddings under `vectorstore/` |
 | PDF parsing | PyMuPDF | Extracts text from PDFs (one page → one document unit) |
-| UI | Streamlit | Planned |
+| UI | Streamlit | Browser chat (`src/app.py`) |
 
 ---
 
@@ -35,7 +35,8 @@ hk-regulatory-rag/
 │   ├── __init__.py           # Marks src as a Python package
 │   ├── config.py             # Paths, model names, chunk settings
 │   ├── ingest.py             # Load docs → embed → save to Chroma
-│   └── query.py              # Ask questions + print citations
+│   ├── query.py              # CLI Q&A + shared query helpers
+│   └── app.py                # Streamlit chat UI
 ├── requirements.txt
 ├── .gitignore
 ├── .env                      # Optional local secrets (not committed)
@@ -49,9 +50,9 @@ hk-regulatory-rag/
 1. **Ingest** — read files from `data/raw/` → split into overlapping chunks → embed with `nomic-embed-text` → store vectors in Chroma (`vectorstore/`).
    - `.txt` / `.md`: loaded as whole files, then chunked
    - `.pdf`: each page is extracted with PyMuPDF, then chunked (page number kept in metadata)
-2. **Query** — embed your question → find the most similar chunks → send those chunks + the question to `llama3.2` → print the answer and source snippets.
+2. **Query** — embed your question → find the most similar chunks → send those chunks + the question to `llama3.2` → show the answer and source snippets (terminal or Streamlit).
 
-You do **not** run `config.py` by itself. `ingest.py` and `query.py` import settings from it.
+You do **not** run `config.py` by itself. `ingest.py`, `query.py`, and `app.py` import settings / helpers from the shared modules.
 
 ---
 
@@ -126,18 +127,28 @@ python -m src.ingest
 
 Re-run this whenever you add, edit, or remove files in `data/raw/`. Each run rebuilds the Chroma collection so you do not get duplicate chunks.
 
-### Ask questions
+### Ask questions (terminal)
 
 ```bash
 python -m src.query
 ```
 
+Type `quit`, `exit`, or `q` to stop.
+
+### Ask questions (Streamlit UI)
+
+```bash
+streamlit run src/app.py
+```
+
+Your browser opens a chat page. Sources appear in an expander under each answer.
+
+Stop the server with **Ctrl + C** in the terminal.
+
 Example questions:
 
 - What is the Liquidity Coverage Ratio expectation?
 - Who approves the liquidity risk management strategy?
-
-Type `quit`, `exit`, or `q` to stop.
 
 Citations look like:
 
@@ -152,7 +163,7 @@ Citations look like:
 ollama run llama3.2 "hello"
 ```
 
-Then run `python -m src.query` again.
+Then ask again in the terminal or Streamlit.
 
 ---
 
@@ -175,13 +186,15 @@ Edit `src/config.py` to change:
 
 | Problem | What to try |
 |---------|-------------|
-| `ModuleNotFoundError` | Activate `.venv`, then `pip install -r requirements.txt` |
-| `collection not found` / empty store | Run `python -m src.ingest` first |
+| `ModuleNotFoundError` (packages) | Activate `.venv`, then `pip install -r requirements.txt` |
+| `No module named 'src'` | Run from the **project root**. `app.py` also adds the project root to `sys.path` for Streamlit |
+| `collection not found` / empty store | Run `python -m src.ingest` first, then refresh Streamlit |
 | `httpx.ReadTimeout` | Wait longer, or run `ollama run llama3.2 "hello"` to warm up |
 | `pull model manifest: file does not exist` | Check the model name spelling (`llama3.2`, not `llam3.2`) |
 | Ollama connection errors | Confirm Ollama is running: `curl http://localhost:11434/api/tags` |
 | PDF ingests but answers miss content | PDF may be scanned (images only). PyMuPDF only extracts selectable text |
 | PDF not picked up | Must end with `.pdf` and sit directly in `data/raw/` (not a subfolder) |
+| Streamlit terminal “stuck” | Normal while the server runs — stop with **Ctrl + C** |
 
 ---
 
@@ -213,8 +226,8 @@ After cloning: put your own PDFs into `data/raw/`, then run ingest.
 - [x] Project scaffold
 - [x] Minimal text RAG pipeline (ingest + query + citations)
 - [x] PDF ingest with PyMuPDF + page in citations
+- [x] Streamlit chat UI
 - [ ] Richer citation metadata (document title, section, date)
-- [ ] Streamlit chat UI
 - [ ] Simple evaluation set (fixed questions + expected sources)
 - [ ] OCR for scanned PDFs (optional)
 
