@@ -116,7 +116,7 @@ def main() -> None:
             print("Bye.")
             break
 
-        print("Thinking (this may take a few minutes on first run)...")
+        print("Thinking ...")
         try:
             response = query_engine.query(question)
         except Exception as exc:
