@@ -48,34 +48,41 @@ def configure_models() -> None:
 def load_index() -> VectorStoreIndex:
     """Re-open the Chroma collection created by ingest.py (no re-embedding)."""
     if not VECTORSTORE_DIR.exists():
-        print(f"ERROR: vector store not found at {VECTORSTORE_DIR}")
-        print("Run ingest first: python -m src.ingest")
-        sys.exit(1)
+        raise RuntimeError(
+            f"Vector store not found at {VECTORSTORE_DIR}. "
+            "Run ingest first: python -m src.ingest"
+        )
 
     client = chromadb.PersistentClient(path=str(VECTORSTORE_DIR))
     existing = {c.name for c in client.list_collections()}
 
     if COLLECTION_NAME not in existing:
-        print(f"ERROR: collection '{COLLECTION_NAME}' not found.")
-        print("Run ingest first: python -m src.ingest")
-        sys.exit(1)
+        raise RuntimeError(
+            f"Collection '{COLLECTION_NAME}' not found. "
+            "Run ingest first: python -m src.ingest"
+        )
 
     collection = client.get_collection(COLLECTION_NAME)
     if collection.count() == 0:
-        print("ERROR: collection is empty. Run ingest again.")
-        sys.exit(1)
+        raise RuntimeError("Collection is empty. Run ingest again.")
 
     vector_store = ChromaVectorStore(chroma_collection=collection)
     return VectorStoreIndex.from_vector_store(vector_store)
 
 
-def print_citations(response) -> None:
-    """Print which document chunks were used to build the answer."""
-    if not response.source_nodes:
-        print("\n(No source chunks returned.)")
-        return
+def get_query_engine():
+    """Configure models and return a ready query engine (shared by CLI + Streamlit)."""
+    configure_models()
+    index = load_index()
+    return index.as_query_engine(similarity_top_k=SIMILARITY_TOP_K)
 
-    print("\n--- Sources ---")
+
+def format_citations(response) -> str:
+    """Build a plain-text citations block for terminal or Streamlit."""
+    if not response.source_nodes:
+        return "(No source chunks returned.)"
+
+    lines = ["--- Sources ---"]
     for i, node in enumerate(response.source_nodes, start=1):
         meta = node.node.metadata or {}
         file_name = meta.get("file_name") or meta.get("filename") or "unknown"
@@ -88,18 +95,24 @@ def print_citations(response) -> None:
         if len(snippet) > 180:
             snippet = snippet[:180] + "..."
 
-        print(f"[{i}] {file_name}{page_text}  (score={score_text})")
-        print(f"    {snippet}")
-    print("---------------")
+        lines.append(f"[{i}] {file_name}{page_text}  (score={score_text})")
+        lines.append(f"    {snippet}")
+    lines.append("---------------")
+    return "\n".join(lines)
+
+
+def print_citations(response) -> None:
+    """Print which document chunks were used to build the answer."""
+    print("\n" + format_citations(response))
 
 
 def main() -> None:
     print("Configuring models...")
-    configure_models()
-
-    print("Loading vector store...")
-    index = load_index()
-    query_engine = index.as_query_engine(similarity_top_k=SIMILARITY_TOP_K)
+    try:
+        query_engine = get_query_engine()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}")
+        sys.exit(1)
 
     print("Ready. Ask a question about your documents.")
     print("First answer can be slow while Ollama loads llama3.2 — wait for it.")
