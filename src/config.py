@@ -32,6 +32,8 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 # Cross-encoder: scores (query, chunk) pairs after vector retrieval.
 SENTENCE_TRANSFORMERS_MODEL = "BAAI/bge-reranker-base"
 RERANKER_TOP_K = 3  # keep top 3 after rerank → sent to the LLM
+# Keep on CPU so the reranker does not fight Ollama for Apple GPU (MPS) memory.
+RERANKER_DEVICE = "cpu"
 
 # ---------------------------------------------------------------------------
 # Chroma collection name

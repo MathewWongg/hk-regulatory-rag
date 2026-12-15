@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from src.config import EMBED_MODEL, LLM_MODEL, RERANKER_TOP_K, SIMILARITY_TOP_K
-from src.query import format_citations, get_query_engine
+from src.query import answer_user_message, get_query_engine
 
 st.set_page_config(
     page_title="HK Regulatory RAG",
@@ -143,27 +143,34 @@ if prompt:
         answer = ""
         sources = ""
         with st.status(":shimmer[Working]", type="compact") as status:
-            with st.status("Retrieving and reranking", type="step"):
+            with st.status("Splitting into questions", type="step"):
                 st.caption(
-                    f"Chroma top {SIMILARITY_TOP_K}, then cross-encoder top "
-                    f"{RERANKER_TOP_K}."
+                    "Multi-question prompts are decomposed so each part "
+                    "is retrieved separately."
                 )
             try:
-                with st.status("Generating answer", type="step"):
-                    response = query_engine.query(prompt)
-                    answer = str(response).strip()
-                    sources = format_citations(response)
+                with st.status("Retrieving, reranking, and answering", type="step"):
+                    st.caption(
+                        f"Chroma top {SIMILARITY_TOP_K}, then cross-encoder top "
+                        f"{RERANKER_TOP_K}, per question."
+                    )
+                    answer, sources, questions = answer_user_message(
+                        prompt, query_engine
+                    )
+                    if len(questions) > 1:
+                        st.caption(f"Answered {len(questions)} questions.")
                 elapsed = max(1, int(round(time.perf_counter() - started)))
                 status.update(
                     label=f"Thought for {elapsed} second{'s' if elapsed != 1 else ''}",
                     state="complete",
                 )
             except Exception as exc:
-                elapsed = max(1, int(round(time.perf_counter() - started)))
                 status.update(label="Request failed", state="error")
                 answer = (
-                    f"Error talking to Ollama: {type(exc).__name__}: {exc}\n\n"
-                    'Try warming up the model: ollama run llama3.2 "hello"'
+                    f"Error during query: {type(exc).__name__}: {exc}\n\n"
+                    "If this is an MPS / out-of-memory error, restart Streamlit "
+                    "so the reranker reloads on CPU. For Ollama timeouts, try: "
+                    'ollama run llama3.2 "hello"'
                 )
                 sources = ""
 

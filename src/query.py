@@ -11,6 +11,9 @@ Run from the project root (venv activated):
 
 from __future__ import annotations
 
+import ast
+import json
+import re
 import sys
 
 import chromadb
@@ -27,6 +30,7 @@ from src.config import (
     EMBED_MODEL,
     LLM_MODEL,
     OLLAMA_BASE_URL,
+    RERANKER_DEVICE,
     RERANKER_TOP_K,
     SENTENCE_TRANSFORMERS_MODEL,
     SIMILARITY_TOP_K,
@@ -44,6 +48,23 @@ TEXT_QA_TEMPLATE = PromptTemplate(
     "Query: {query_str}\n"
     "Answer: "
 )
+
+# Multi-question prompts are split before retrieve/rerank so each intent
+# gets its own embedding instead of one blended vector.
+DECOMPOSE_PROMPT = """You split user messages into standalone questions for a document Q&A system.
+
+Rules:
+- If the message has multiple distinct questions, return one string per question.
+- If it has only one question or request, return a list with that single item.
+- Rewrite each item as a clear, self-contained question.
+- Do not answer the questions.
+- Do not add questions the user did not ask.
+- Return ONLY a JSON array of strings. No markdown fences, no commentary.
+
+User message:
+\"\"\"{user_message}\"\"\"
+
+JSON array:"""
 
 
 def configure_models() -> None:
@@ -102,12 +123,79 @@ def get_query_engine():
     reranker = SentenceTransformerRerank(
         model=SENTENCE_TRANSFORMERS_MODEL,
         top_n=RERANKER_TOP_K,
+        device=RERANKER_DEVICE,
+        # Preserve Chroma similarity before it is overwritten by the rerank score.
+        keep_retrieval_score=True,
     )
     return RetrieverQueryEngine.from_args(
         retriever=retriever,
         node_postprocessors=[reranker],
         text_qa_template=TEXT_QA_TEMPLATE,
     )
+
+
+def _parse_question_list(raw: str) -> list[str]:
+    """Parse a model response into a list of question strings."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json|python)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+        text = text.strip()
+
+    for parser in (json.loads, ast.literal_eval):
+        try:
+            data = parser(text)
+        except (json.JSONDecodeError, SyntaxError, ValueError):
+            continue
+        if isinstance(data, str) and data.strip():
+            return [data.strip()]
+        if isinstance(data, list):
+            questions = [str(item).strip() for item in data if str(item).strip()]
+            if questions:
+                return questions
+
+    match = re.search(r"\[[\s\S]*\]", text)
+    if match and match.group(0) != text:
+        return _parse_question_list(match.group(0))
+
+    return []
+
+
+def decompose_query(user_message: str) -> list[str]:
+    """
+    Use the local LLM to turn one user message into standalone questions.
+
+    Why: embedding the whole multi-question prompt once blends unrelated
+    intents and hurts retrieval/rerank. Split first, then retrieve per question.
+    On any failure, fall back to the original message as a single question.
+    """
+    text = user_message.strip()
+    if not text:
+        return []
+
+    llm = Settings.llm
+    if llm is None:
+        return [text]
+
+    prompt = DECOMPOSE_PROMPT.format(user_message=text)
+    try:
+        raw = str(llm.complete(prompt)).strip()
+        questions = _parse_question_list(raw)
+        if not questions:
+            return [text]
+        return questions
+    except Exception:
+        return [text]
+
+
+def _format_score(value) -> str:
+    """Format a score for display; handle NumPy scalars from the reranker."""
+    if value is None:
+        return "n/a"
+    try:
+        return f"{float(value):.3f}"
+    except (TypeError, ValueError):
+        return "n/a"
 
 
 def format_citations(response) -> str:
@@ -122,17 +210,60 @@ def format_citations(response) -> str:
         file_name = meta.get("file_name") or meta.get("filename") or "unknown"
         page = meta.get("page") or meta.get("page_label")
         page_text = f", page {page}" if page not in (None, "") else ""
-        score = node.score
-        score_text = f"{score:.3f}" if isinstance(score, (int, float)) else "n/a"
+
+        # retrieval_score = Chroma similarity; node.score = cross-encoder rerank.
+        rag_score = _format_score(meta.get("retrieval_score"))
+        rerank_score = _format_score(node.score)
 
         snippet = node.node.get_content().strip().replace("\n", " ")
         if len(snippet) > 180:
             snippet = snippet[:180] + "..."
 
-        lines.append(f"[{i}] {file_name}{page_text}  (score={score_text})")
+        lines.append(
+            f"[{i}] {file_name}{page_text}  "
+            f"(rag={rag_score}, rerank={rerank_score})"
+        )
         lines.append(f"    {snippet}")
     lines.append("---------------")
     return "\n".join(lines)
+
+
+def answer_questions(questions: list[str], query_engine) -> tuple[str, str]:
+    """
+    Run retrieve → rerank → generate for each question, then combine.
+
+    Returns (combined_answer, combined_sources).
+    """
+    if not questions:
+        return "", "(No source chunks returned.)"
+
+    answers: list[str] = []
+    source_blocks: list[str] = []
+
+    for index, question in enumerate(questions, start=1):
+        response = query_engine.query(question)
+        answer = str(response).strip()
+        citations = format_citations(response)
+
+        if len(questions) == 1:
+            answers.append(answer)
+            source_blocks.append(citations)
+        else:
+            answers.append(f"### {index}. {question}\n\n{answer}")
+            source_blocks.append(f"### {index}. {question}\n{citations}")
+
+    return "\n\n".join(answers), "\n\n".join(source_blocks)
+
+
+def answer_user_message(user_message: str, query_engine) -> tuple[str, str, list[str]]:
+    """
+    Decompose → retrieve/rerank/generate per question → combine.
+
+    Returns (combined_answer, combined_sources, questions).
+    """
+    questions = decompose_query(user_message)
+    answer, sources = answer_questions(questions, query_engine)
+    return answer, sources, questions
 
 
 def print_citations(response) -> None:
@@ -149,6 +280,7 @@ def main() -> None:
         sys.exit(1)
 
     print("Ready. Ask a question about your documents.")
+    print("Multi-question prompts are split, then answered one by one.")
     print("First answer can be slow while Ollama loads llama3.2 — wait for it.")
     print("Type 'quit' or 'exit' to stop.\n")
 
@@ -167,7 +299,20 @@ def main() -> None:
 
         print("Thinking ...")
         try:
-            response = query_engine.query(question)
+            print("Decomposing prompt into standalone question(s)...")
+            questions = decompose_query(question)
+            if not questions:
+                print("No question detected.\n")
+                continue
+            if len(questions) > 1:
+                print(f"Split into {len(questions)} questions:")
+                for i, q in enumerate(questions, start=1):
+                    print(f"  {i}. {q}")
+            else:
+                print(f"Single question: {questions[0]}")
+
+            print(f"Retrieving and answering {len(questions)} question(s)...")
+            answer, sources = answer_questions(questions, query_engine)
         except Exception as exc:
             # Common on slow Macs: httpx.ReadTimeout while Ollama loads the LLM
             print("\nERROR talking to Ollama:", type(exc).__name__, "-", exc)
@@ -177,8 +322,8 @@ def main() -> None:
             continue
 
         print("\nAnswer:")
-        print(str(response).strip())
-        print_citations(response)
+        print(answer)
+        print("\n" + sources)
         print()
 
 
