@@ -1,12 +1,12 @@
 # HK Regulatory RAG
 
-A **private, local** Retrieval-Augmented Generation (RAG) assistant for Hong Kong banking regulatory documents (HKMA circulars / Supervisory Policy Manual style material, and Banking Ordinance content).
+A **private, local** Retrieval-Augmented Generation (RAG) assistant for Hong Kong banking regulatory documents (HKMA circulars, Supervisory Policy Manual–style material, and Banking Ordinance content).
 
-Ask a question in the **terminal** or **Streamlit chat UI** → the app retrieves relevant document chunks → a local LLM answers **with source citations** (filename + page for PDFs).
+Ask in the **terminal** or **Streamlit chat UI** → retrieve relevant chunks → **rerank** the best ones → answer with **source citations** (filename + page for PDFs).
 
-Nothing is sent to cloud LLM APIs. Models run on your machine via [Ollama](https://ollama.com).
+All models run on your machine via [Ollama](https://ollama.com). Nothing is sent to cloud LLM APIs.
 
-> **Note:** The sample file in `data/raw/` is a **fictional training excerpt**, not official HKMA text. Add your own PDFs locally for real use. This tool does not give legal advice.
+> **Note:** `data/raw/sample_hkma_liquidity.txt` is a **fictional training excerpt**, not official HKMA text. Add your own PDFs locally for real use. This tool does not give legal advice.
 
 ---
 
@@ -16,10 +16,11 @@ Nothing is sent to cloud LLM APIs. Models run on your machine via [Ollama](https
 |-------|------|------|
 | Language | Python 3.10+ | Application code |
 | LLM | Ollama + `llama3.2` | Writes answers |
-| Embeddings | Ollama + `nomic-embed-text` | Turns text into vectors for search |
+| Embeddings | Ollama + `nomic-embed-text` | Vectors for search |
+| Reranker | Sentence-Transformers `BAAI/bge-reranker-base` | Keeps top chunks after retrieval |
 | Orchestration | LlamaIndex | Load → chunk → index → query |
-| Vector store | Chroma (local disk) | Stores embeddings under `vectorstore/` |
-| PDF parsing | PyMuPDF | Extracts text from PDFs (one page → one document unit) |
+| Vector store | Chroma (local disk) | Stored under `vectorstore/` |
+| PDF parsing | PyMuPDF | Text from PDFs (one page → one document unit) |
 | UI | Streamlit | Browser chat (`src/app.py`) |
 
 ---
@@ -32,14 +33,14 @@ hk-regulatory-rag/
 │   └── sample_hkma_liquidity.txt   # tracked sample (real PDFs stay local)
 ├── vectorstore/              # Chroma DB (gitignored; created by ingest)
 ├── src/
-│   ├── __init__.py           # Marks src as a Python package
-│   ├── config.py             # Paths, model names, chunk settings
-│   ├── ingest.py             # Load docs → embed → save to Chroma
-│   ├── query.py              # CLI Q&A + shared query helpers
+│   ├── __init__.py
+│   ├── config.py             # Paths, models, chunking, SYSTEM_PROMPT
+│   ├── ingest.py             # Load docs → embed → Chroma
+│   ├── query.py              # CLI Q&A + shared query engine
 │   └── app.py                # Streamlit chat UI
+├── .streamlit/config.toml    # Streamlit theme
 ├── requirements.txt
 ├── .gitignore
-├── .env                      # Optional local secrets (not committed)
 └── README.md
 ```
 
@@ -47,12 +48,16 @@ hk-regulatory-rag/
 
 ## How it works
 
-1. **Ingest** — read files from `data/raw/` → split into overlapping chunks → embed with `nomic-embed-text` → store vectors in Chroma (`vectorstore/`).
-   - `.txt` / `.md`: loaded as whole files, then chunked
-   - `.pdf`: each page is extracted with PyMuPDF, then chunked (page number kept in metadata)
-2. **Query** — embed your question → find the most similar chunks → send those chunks + the question to `llama3.2` → show the answer and source snippets (terminal or Streamlit).
+1. **Ingest** — read `data/raw/` → chunk → embed with `nomic-embed-text` → save to Chroma.
+   - `.txt` / `.md`: whole file, then chunked
+   - `.pdf`: each page extracted with PyMuPDF, then chunked (page kept in metadata)
+2. **Query**
+   - Retrieve top **10** chunks from Chroma (`SIMILARITY_TOP_K`)
+   - Cross-encoder **rerank** → keep top **3** (`RERANKER_TOP_K`)
+   - `llama3.2` answers using those 3 chunks + `SYSTEM_PROMPT`
+   - Sources shown under the answer (terminal or Streamlit)
 
-You do **not** run `config.py` by itself. `ingest.py`, `query.py`, and `app.py` import settings / helpers from the shared modules.
+You do **not** run `config.py` alone. `ingest.py`, `query.py`, and `app.py` import from it.
 
 ---
 
@@ -60,7 +65,7 @@ You do **not** run `config.py` by itself. `ingest.py`, `query.py`, and `app.py` 
 
 ### Prerequisites
 
-- Python 3.10 or newer
+- Python 3.10+
 - [Ollama](https://ollama.com) installed and running
 
 ### 1. Pull Ollama models
@@ -69,8 +74,6 @@ You do **not** run `config.py` by itself. `ingest.py`, `query.py`, and `app.py` 
 ollama pull llama3.2
 ollama pull nomic-embed-text
 ```
-
-Check they are installed:
 
 ```bash
 ollama list
@@ -96,28 +99,26 @@ py -m venv .venv
 pip install -r requirements.txt
 ```
 
-You should see `(.venv)` in your terminal prompt when the environment is active.
+First query may download the reranker model (`BAAI/bge-reranker-base`) once.
 
 ### 3. Add documents
 
-Place files in `data/raw/`:
+Put files in `data/raw/`:
 
 | Type | Extension | Notes |
 |------|-----------|--------|
-| Text | `.txt`, `.md` | Simple; good for samples |
-| PDF | `.pdf` | Text-based PDFs work; scanned image-only PDFs need OCR (not supported yet) |
+| Text | `.txt`, `.md` | Good for samples |
+| PDF | `.pdf` | Text-based PDFs work; scanned/image-only PDFs need OCR (not supported) |
 
-A sample text file is included:
+Included sample: `data/raw/sample_hkma_liquidity.txt`
 
-- `data/raw/sample_hkma_liquidity.txt`
-
-Real regulatory PDFs are **ignored by Git** (see [Git notes](#git-notes)). Keep them on your machine only, then ingest locally.
+Real regulatory PDFs are **gitignored** — keep them local only.
 
 ---
 
 ## Usage
 
-Always run commands from the **project root**, with the venv activated and Ollama running.
+Run from the **project root**, with the venv activated and Ollama running.
 
 ### Index documents
 
@@ -125,7 +126,7 @@ Always run commands from the **project root**, with the venv activated and Ollam
 python -m src.ingest
 ```
 
-Re-run this whenever you add, edit, or remove files in `data/raw/`. Each run rebuilds the Chroma collection so you do not get duplicate chunks.
+Re-run after you add, edit, or remove files in `data/raw/`. Each run rebuilds the Chroma collection.
 
 ### Ask questions (terminal)
 
@@ -141,9 +142,7 @@ Type `quit`, `exit`, or `q` to stop.
 streamlit run src/app.py
 ```
 
-Your browser opens a chat page. Sources appear in an expander under each answer.
-
-Stop the server with **Ctrl + C** in the terminal.
+Includes suggestion chips, a working status while retrieving/answering, Sources expander, and thumbs feedback. Stop with **Ctrl + C**.
 
 Example questions:
 
@@ -153,82 +152,46 @@ Example questions:
 Citations look like:
 
 ```text
+--- Sources ---
 [1] some_circular.pdf, page 3  (score=0.812)
     ...snippet...
 ```
 
-**First answer can be slow** on a MacBook Air while `llama3.2` loads into memory. If it times out, warm up the model first:
+**First answer can be slow** while `llama3.2` (and the first-time reranker) load. Warm up if needed:
 
 ```bash
 ollama run llama3.2 "hello"
 ```
 
-Then ask again in the terminal or Streamlit.
-
 ---
 
 ## Configuration
 
-Edit `src/config.py` to change:
+Edit `src/config.py`:
 
 | Setting | Meaning |
 |---------|---------|
-| `DATA_DIR` | Where source documents live |
-| `VECTORSTORE_DIR` | Where Chroma saves data |
 | `LLM_MODEL` / `EMBED_MODEL` | Ollama model names |
 | `OLLAMA_BASE_URL` | Default `http://localhost:11434` |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | How text is split (`SentenceSplitter`, sizes in characters) |
-| `SIMILARITY_TOP_K` | How many chunks are retrieved per question |
+| `SIMILARITY_TOP_K` | Chroma candidates (default `10`) |
+| `RERANKER_TOP_K` | Chunks kept after rerank (default `3`) |
+| `SENTENCE_TRANSFORMERS_MODEL` | Cross-encoder model id |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | Character-based chunking |
+| `SYSTEM_PROMPT` | Grounding rules for the LLM |
 
----
-
-## Troubleshooting
-
-| Problem | What to try |
-|---------|-------------|
-| `ModuleNotFoundError` (packages) | Activate `.venv`, then `pip install -r requirements.txt` |
-| `No module named 'src'` | Run from the **project root**. `app.py` also adds the project root to `sys.path` for Streamlit |
-| `collection not found` / empty store | Run `python -m src.ingest` first, then refresh Streamlit |
-| `httpx.ReadTimeout` | Wait longer, or run `ollama run llama3.2 "hello"` to warm up |
-| `pull model manifest: file does not exist` | Check the model name spelling (`llama3.2`, not `llam3.2`) |
-| Ollama connection errors | Confirm Ollama is running: `curl http://localhost:11434/api/tags` |
-| PDF ingests but answers miss content | PDF may be scanned (images only). PyMuPDF only extracts selectable text |
-| PDF not picked up | Must end with `.pdf` and sit directly in `data/raw/` (not a subfolder) |
-| Streamlit terminal “stuck” | Normal while the server runs — stop with **Ctrl + C** |
-
----
-
-## Git notes
-
-**Do commit:** source code, `requirements.txt`, `.gitignore`, README, and `sample_*.txt` files under `data/raw/`.
-
-**Do not commit:**
-
-- `.venv/`
-- `.env` (secrets)
-- `vectorstore/` contents (regenerated by ingest)
-- Real source docs in `data/raw/` (PDFs, etc.) — ignored so the repo stays small and you avoid redistributing official documents
-
-`.gitignore` keeps the folder and samples like this:
-
-```gitignore
-data/raw/*
-!data/raw/.gitkeep
-!data/raw/sample_*.txt
-```
-
-After cloning: put your own PDFs into `data/raw/`, then run ingest.
+Changing chunk settings or documents requires **re-ingest**. Changing `SYSTEM_PROMPT` or rerank settings only needs a query/Streamlit restart.
 
 ---
 
 ## Roadmap
 
 - [x] Project scaffold
-- [x] Minimal text RAG pipeline (ingest + query + citations)
-- [x] PDF ingest with PyMuPDF + page in citations
+- [x] Text RAG pipeline (ingest + query + citations)
+- [x] PDF ingest with PyMuPDF + page citations
+- [x] Cross-encoder rerank + grounded `SYSTEM_PROMPT`
 - [x] Streamlit chat UI
-- [ ] Richer citation metadata (document title, section, date)
-- [ ] Simple evaluation set (fixed questions + expected sources)
+- [ ] Richer citation metadata (title, section, date)
+- [ ] Evaluation set (fixed questions + expected sources)
 - [ ] OCR for scanned PDFs (optional)
 
 ---
