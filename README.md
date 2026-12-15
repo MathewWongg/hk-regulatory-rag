@@ -2,7 +2,7 @@
 
 A **private, local** Retrieval-Augmented Generation (RAG) assistant for Hong Kong banking regulatory documents (HKMA circulars, Supervisory Policy Manual–style material, and Banking Ordinance content).
 
-Ask in the **terminal** or **Streamlit chat UI** → retrieve relevant chunks → **rerank** the best ones → answer with **source citations** (filename + page for PDFs).
+Ask in the **terminal** or **Streamlit chat UI** → optionally **split multi-question prompts** → retrieve → **rerank** → answer with **source citations** (filename + page for PDFs, plus rag and rerank scores).
 
 All models run on your machine via [Ollama](https://ollama.com). Nothing is sent to cloud LLM APIs.
 
@@ -15,9 +15,9 @@ All models run on your machine via [Ollama](https://ollama.com). Nothing is sent
 | Layer | Tool | Role |
 |-------|------|------|
 | Language | Python 3.10+ | Application code |
-| LLM | Ollama + `llama3.2` | Writes answers |
+| LLM | Ollama + `llama3.2` | Decomposes multi-question prompts and writes answers |
 | Embeddings | Ollama + `nomic-embed-text` | Vectors for search |
-| Reranker | Sentence-Transformers `BAAI/bge-reranker-base` | Keeps top chunks after retrieval |
+| Reranker | Sentence-Transformers `BAAI/bge-reranker-base` (CPU) | Keeps top chunks after retrieval |
 | Orchestration | LlamaIndex | Load → chunk → index → query |
 | Vector store | Chroma (local disk) | Stored under `vectorstore/` |
 | PDF parsing | PyMuPDF | Text from PDFs (one page → one document unit) |
@@ -36,7 +36,7 @@ hk-regulatory-rag/
 │   ├── __init__.py
 │   ├── config.py             # Paths, models, chunking, SYSTEM_PROMPT
 │   ├── ingest.py             # Load docs → embed → Chroma
-│   ├── query.py              # CLI Q&A + shared query engine
+│   ├── query.py              # Decompose + CLI Q&A + shared query engine
 │   └── app.py                # Streamlit chat UI
 ├── .streamlit/config.toml    # Streamlit theme
 ├── requirements.txt
@@ -52,10 +52,10 @@ hk-regulatory-rag/
    - `.txt` / `.md`: whole file, then chunked
    - `.pdf`: each page extracted with PyMuPDF, then chunked (page kept in metadata)
 2. **Query**
-   - Retrieve top **10** chunks from Chroma (`SIMILARITY_TOP_K`)
-   - Cross-encoder **rerank** → keep top **3** (`RERANKER_TOP_K`)
-   - `llama3.2` answers using those 3 chunks + `SYSTEM_PROMPT`
-   - Sources shown under the answer (terminal or Streamlit)
+   - **Decompose** — `llama3.2` turns a multi-question message into standalone questions (a single question stays as one item; on failure, the original message is used)
+   - **Per question** — retrieve top **10** chunks (`SIMILARITY_TOP_K`) → cross-encoder **rerank** on CPU → keep top **3** (`RERANKER_TOP_K`)
+   - **Answer** — `llama3.2` uses those 3 chunks + `SYSTEM_PROMPT`
+   - **Combine** — multi-question answers and sources are merged into one response
 
 You do **not** run `config.py` alone. `ingest.py`, `query.py`, and `app.py` import from it.
 
@@ -142,20 +142,24 @@ Type `quit`, `exit`, or `q` to stop.
 streamlit run src/app.py
 ```
 
-Includes suggestion chips, a working status while retrieving/answering, Sources expander, and thumbs feedback. Stop with **Ctrl + C**.
+Includes suggestion chips, a working status (split → retrieve/rerank/answer), Sources expander, and thumbs feedback. Stop with **Ctrl + C**.
 
 Example questions:
 
 - What is the Liquidity Coverage Ratio expectation?
 - Who approves the liquidity risk management strategy?
+- What is the LCR expectation, and who approves the liquidity risk management strategy?
 
-Citations look like:
+Citations show both scores:
 
 ```text
 --- Sources ---
-[1] some_circular.pdf, page 3  (score=0.812)
+[1] some_circular.pdf, page 3  (rag=0.812, rerank=1.245)
     ...snippet...
 ```
+
+- `rag` — Chroma retrieval similarity
+- `rerank` — cross-encoder score used to pick the final top chunks
 
 **First answer can be slow** while `llama3.2` (and the first-time reranker) load. Warm up if needed:
 
@@ -176,10 +180,11 @@ Edit `src/config.py`:
 | `SIMILARITY_TOP_K` | Chroma candidates (default `10`) |
 | `RERANKER_TOP_K` | Chunks kept after rerank (default `3`) |
 | `SENTENCE_TRANSFORMERS_MODEL` | Cross-encoder model id |
+| `RERANKER_DEVICE` | Reranker device (default `cpu`; avoids MPS OOM next to Ollama) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Character-based chunking |
 | `SYSTEM_PROMPT` | Grounding rules for the LLM |
 
-Changing chunk settings or documents requires **re-ingest**. Changing `SYSTEM_PROMPT` or rerank settings only needs a query/Streamlit restart.
+Changing chunk settings or documents requires **re-ingest**. Changing `SYSTEM_PROMPT`, decomposition, or rerank settings only needs a query/Streamlit restart.
 
 ---
 
@@ -190,6 +195,8 @@ Changing chunk settings or documents requires **re-ingest**. Changing `SYSTEM_PR
 - [x] PDF ingest with PyMuPDF + page citations
 - [x] Cross-encoder rerank + grounded `SYSTEM_PROMPT`
 - [x] Streamlit chat UI
+- [x] Query decomposition for multi-question prompts
+- [x] Separate rag / rerank scores in citations
 - [ ] Richer citation metadata (title, section, date)
 - [ ] Evaluation set (fixed questions + expected sources)
 - [ ] OCR for scanned PDFs (optional)
