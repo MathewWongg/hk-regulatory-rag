@@ -5,3 +5,4 @@ llama-index-vector-stores-chroma
 chromadb
 pymupdf
 streamlit
+sentence-transformers
