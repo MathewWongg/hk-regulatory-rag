@@ -15,6 +15,9 @@ import sys
 
 import chromadb
 from llama_index.core import Settings, VectorStoreIndex
+from llama_index.core.postprocessor import SentenceTransformerRerank
+from llama_index.core.prompts import PromptTemplate
+from llama_index.core.query_engine import RetrieverQueryEngine
 from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.llms.ollama import Ollama
 from llama_index.vector_stores.chroma import ChromaVectorStore
@@ -24,8 +27,22 @@ from src.config import (
     EMBED_MODEL,
     LLM_MODEL,
     OLLAMA_BASE_URL,
+    RERANKER_TOP_K,
+    SENTENCE_TRANSFORMERS_MODEL,
     SIMILARITY_TOP_K,
+    SYSTEM_PROMPT,
     VECTORSTORE_DIR,
+)
+
+TEXT_QA_TEMPLATE = PromptTemplate(
+    f"{SYSTEM_PROMPT}\n\n"
+    "Context information is below.\n"
+    "---------------------\n"
+    "{context_str}\n"
+    "---------------------\n"
+    "Given the context information and not prior knowledge, answer the query.\n"
+    "Query: {query_str}\n"
+    "Answer: "
 )
 
 
@@ -71,19 +88,36 @@ def load_index() -> VectorStoreIndex:
 
 
 def get_query_engine():
-    """Configure models and return a ready query engine (shared by CLI + Streamlit)."""
+    """
+    Configure models and return a ready query engine (CLI + Streamlit).
+
+    Flow:
+      1) Chroma vector search → top SIMILARITY_TOP_K (10) chunks
+      2) Sentence-Transformers reranker → keep RERANKER_TOP_K (3)
+      3) LLM answers using those 3 chunks
+    """
     configure_models()
     index = load_index()
-    return index.as_query_engine(similarity_top_k=SIMILARITY_TOP_K)
+    retriever = index.as_retriever(similarity_top_k=SIMILARITY_TOP_K)
+    reranker = SentenceTransformerRerank(
+        model=SENTENCE_TRANSFORMERS_MODEL,
+        top_n=RERANKER_TOP_K,
+    )
+    return RetrieverQueryEngine.from_args(
+        retriever=retriever,
+        node_postprocessors=[reranker],
+        text_qa_template=TEXT_QA_TEMPLATE,
+    )
 
 
 def format_citations(response) -> str:
     """Build a plain-text citations block for terminal or Streamlit."""
-    if not response.source_nodes:
+    nodes = list(response.source_nodes or [])[:RERANKER_TOP_K]
+    if not nodes:
         return "(No source chunks returned.)"
 
     lines = ["--- Sources ---"]
-    for i, node in enumerate(response.source_nodes, start=1):
+    for i, node in enumerate(nodes, start=1):
         meta = node.node.metadata or {}
         file_name = meta.get("file_name") or meta.get("filename") or "unknown"
         page = meta.get("page") or meta.get("page_label")
