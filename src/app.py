@@ -170,7 +170,7 @@ if prompt:
                     f"Error during query: {type(exc).__name__}: {exc}\n\n"
                     "If this is an MPS / out-of-memory error, restart Streamlit "
                     "so the reranker reloads on CPU. For Ollama timeouts, try: "
-                    'ollama run llama3.2 "hello"'
+                    f'ollama run {LLM_MODEL} "hello"'
                 )
                 sources = ""
 

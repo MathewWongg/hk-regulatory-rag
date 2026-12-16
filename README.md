@@ -15,7 +15,7 @@ All models run on your machine via [Ollama](https://ollama.com). Nothing is sent
 | Layer | Tool | Role |
 |-------|------|------|
 | Language | Python 3.10+ | Application code |
-| LLM | Ollama + `llama3.2` | Decomposes multi-question prompts and writes answers |
+| LLM | Ollama + `LLM_MODEL` (default `llama3.2`) | Decomposes multi-question prompts and writes answers |
 | Embeddings | Ollama + `nomic-embed-text` | Vectors for search |
 | Reranker | Sentence-Transformers `BAAI/bge-reranker-base` (CPU) | Keeps top chunks after retrieval |
 | Orchestration | LlamaIndex | Load → chunk → index → query |
@@ -52,9 +52,9 @@ hk-regulatory-rag/
    - `.txt` / `.md`: whole file, then chunked
    - `.pdf`: each page extracted with PyMuPDF, then chunked (page kept in metadata)
 2. **Query**
-   - **Decompose** — `llama3.2` turns a multi-question message into standalone questions (a single question stays as one item; on failure, the original message is used)
+   - **Decompose** — the configured LLM turns a multi-question message into standalone questions (a single question stays as one item; on failure, the original message is used)
    - **Per question** — retrieve top **10** chunks (`SIMILARITY_TOP_K`) → cross-encoder **rerank** on CPU → keep top **3** (`RERANKER_TOP_K`)
-   - **Answer** — `llama3.2` uses those 3 chunks + `SYSTEM_PROMPT`
+   - **Answer** — the LLM uses those 3 chunks + `SYSTEM_PROMPT`
    - **Combine** — multi-question answers and sources are merged into one response
 
 You do **not** run `config.py` alone. `ingest.py`, `query.py`, and `app.py` import from it.
@@ -71,7 +71,7 @@ You do **not** run `config.py` alone. `ingest.py`, `query.py`, and `app.py` impo
 ### 1. Pull Ollama models
 
 ```bash
-ollama pull llama3.2
+ollama pull llama3.2          # or whatever you set as LLM_MODEL in src/config.py
 ollama pull nomic-embed-text
 ```
 
@@ -161,7 +161,7 @@ Citations show both scores:
 - `rag` — Chroma retrieval similarity
 - `rerank` — cross-encoder score used to pick the final top chunks
 
-**First answer can be slow** while `llama3.2` (and the first-time reranker) load. Warm up if needed:
+**First answer can be slow** while the LLM (and the first-time reranker) load. Warm up if needed (use your `LLM_MODEL` name):
 
 ```bash
 ollama run llama3.2 "hello"

@@ -2,7 +2,7 @@
 Ask questions against the indexed documents, with source citations.
 
 Prerequisites:
-  1. Ollama is running (llama3.2 + nomic-embed-text pulled)
+  1. Ollama is running (LLM_MODEL + nomic-embed-text pulled)
   2. You already ran: python -m src.ingest
 
 Run from the project root (venv activated):
@@ -69,7 +69,7 @@ JSON array:"""
 
 def configure_models() -> None:
     """Tell LlamaIndex which local LLM and embedding model to use."""
-    # MacBook Air (CPU) can take several minutes on the first llama3.2 reply
+    # MacBook Air (CPU) can take several minutes on the first LLM reply
     # while the model loads into memory — use a long timeout.
     Settings.llm = Ollama(
         model=LLM_MODEL,
@@ -281,7 +281,7 @@ def main() -> None:
 
     print("Ready. Ask a question about your documents.")
     print("Multi-question prompts are split, then answered one by one.")
-    print("First answer can be slow while Ollama loads llama3.2 — wait for it.")
+    print(f"First answer can be slow while Ollama loads {LLM_MODEL} — wait for it.")
     print("Type 'quit' or 'exit' to stop.\n")
 
     while True:
@@ -317,7 +317,7 @@ def main() -> None:
             # Common on slow Macs: httpx.ReadTimeout while Ollama loads the LLM
             print("\nERROR talking to Ollama:", type(exc).__name__, "-", exc)
             print("Try this in another terminal first to warm up the model:")
-            print('  ollama run llama3.2 "hello"')
+            print(f'  ollama run {LLM_MODEL} "hello"')
             print("Then ask your question again here.\n")
             continue
 

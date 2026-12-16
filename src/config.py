@@ -22,7 +22,7 @@ VECTORSTORE_DIR = PROJECT_ROOT / "vectorstore"
 # Ollama
 # ---------------------------------------------------------------------------
 # These names must match what you pulled with: ollama pull <name>
-LLM_MODEL = "llama3.2"
+LLM_MODEL = "qwen2.5:7b"
 EMBED_MODEL = "nomic-embed-text"
 OLLAMA_BASE_URL = "http://localhost:11434"
 
