@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from src.config import EMBED_MODEL, LLM_MODEL, RERANKER_TOP_K, SIMILARITY_TOP_K
-from src.query import answer_questions, decompose_query, get_query_engine
+from src.query import decompose_query, get_query_engine, iter_answer_questions
 
 st.set_page_config(
     page_title="HK Regulatory RAG",
@@ -150,7 +150,7 @@ def _render_step_details(details: list[dict]) -> None:
 
 
 def _render_thought(thought: dict) -> None:
-    """Replay completed thinking steps from chat history, collapsed."""
+    """Replay completed thinking steps from chat history, expanded."""
     seconds = thought.get("seconds")
     if thought.get("failed") or seconds is None:
         label = "Request failed"
@@ -158,7 +158,7 @@ def _render_thought(thought: dict) -> None:
     else:
         label = f"Thought for {seconds} second{'s' if seconds != 1 else ''}"
         state = "complete"
-    with st.status(label, type="compact", state=state):
+    with st.status(label, type="compact", state=state, expanded=True):
         for step in thought.get("steps", []):
             with st.status(step["label"], type="step", state="complete"):
                 _render_step_details(step.get("details", []))
@@ -258,96 +258,108 @@ if prompt:
         steps: list[dict] = []
         elapsed: int | None = None
         failed = False
-        with st.status(":shimmer[Working]", type="compact") as status:
-            try:
-                split_started = time.perf_counter()
-                split_details: list[dict] = []
-                with st.status("Splitting into questions", type="step") as split_step:
-                    questions = decompose_query(prompt)
-                    if len(questions) > 1:
-                        caption = (
-                            f"Multi-question prompts are split so each part "
-                            f"is retrieved separately. Detected {len(questions)} "
-                            f"questions:"
-                        )
-                        st.caption(caption)
-                        split_details.append({"kind": "caption", "text": caption})
-                        question_list = "\n".join(
-                            f"{i}. {q}"
-                            for i, q in enumerate(questions, start=1)
-                        )
-                        st.markdown(question_list)
-                        split_details.append(
-                            {"kind": "markdown", "text": question_list}
-                        )
-                    elif questions:
-                        caption = (
-                            "Multi-question prompts are decomposed so each part "
-                            "is retrieved separately."
-                        )
-                        single = f"Single question: {questions[0]}"
-                        st.caption(caption)
-                        st.caption(single)
-                        split_details.append({"kind": "caption", "text": caption})
-                        split_details.append({"kind": "caption", "text": single})
-                    else:
-                        caption = "No question detected."
-                        st.caption(caption)
-                        split_details.append({"kind": "caption", "text": caption})
-                split_seconds = time.perf_counter() - split_started
-                split_label = f"Splitting into questions ({split_seconds:.1f}s)"
-                split_step.update(label=split_label, state="complete")
-                steps.append({"label": split_label, "details": split_details})
-
-                answer_started = time.perf_counter()
-                answer_caption = (
-                    f"Chroma top {SIMILARITY_TOP_K}, then cross-encoder top "
-                    f"{RERANKER_TOP_K}, per question."
+        thinking = st.status(
+            ":shimmer[Working]", type="compact", expanded=True
+        )
+        try:
+            split_started = time.perf_counter()
+            split_details: list[dict] = []
+            split_step = thinking.status(
+                ":shimmer[Splitting into questions]",
+                type="step",
+                expanded=True,
+            )
+            questions = decompose_query(prompt)
+            if len(questions) > 1:
+                caption = (
+                    f"Multi-question prompts are split so each part "
+                    f"is retrieved separately. Detected {len(questions)} "
+                    f"questions:"
                 )
-                with st.status(
-                    "Retrieving, reranking, and answering", type="step"
-                ) as answer_step:
-                    st.caption(answer_caption)
-                    answer, sources, timings = answer_questions(
-                        questions, query_engine
+                split_step.caption(caption)
+                split_details.append({"kind": "caption", "text": caption})
+                question_list = "\n".join(
+                    f"{i}. {q}"
+                    for i, q in enumerate(questions, start=1)
+                )
+                split_step.markdown(question_list)
+                split_details.append(
+                    {"kind": "markdown", "text": question_list}
+                )
+            elif questions:
+                caption = (
+                    "Multi-question prompts are decomposed so each part "
+                    "is retrieved separately."
+                )
+                single = f"Single question: {questions[0]}"
+                split_step.caption(caption)
+                split_step.caption(single)
+                split_details.append({"kind": "caption", "text": caption})
+                split_details.append({"kind": "caption", "text": single})
+            else:
+                caption = "No question detected."
+                split_step.caption(caption)
+                split_details.append({"kind": "caption", "text": caption})
+            split_seconds = time.perf_counter() - split_started
+            split_label = f"Splitting into questions ({split_seconds:.1f}s)"
+            split_step.update(label=split_label, state="complete")
+            steps.append({"label": split_label, "details": split_details})
+
+            phase_specs = {
+                "retrieving": (
+                    "Retrieving",
+                    f"Chroma top {SIMILARITY_TOP_K} for each question.",
+                ),
+                "reranking": (
+                    "Reranking",
+                    f"Cross-encoder top {RERANKER_TOP_K} for each question.",
+                ),
+                "answering": (
+                    "Answering",
+                    f"{LLM_MODEL} answers each question from the reranked chunks.",
+                ),
+            }
+            phase_step = None
+            for event in iter_answer_questions(questions, query_engine):
+                if event[0] == "start":
+                    phase = event[1]
+                    title, _ = phase_specs[phase]
+                    phase_step = thinking.status(
+                        f":shimmer[{title}]",
+                        type="step",
+                        expanded=True,
                     )
-                    timing_lines = [
-                        f"Retrieving: {timings['retrieving']:.1f}s "
-                        f"(Chroma top {SIMILARITY_TOP_K})",
-                        f"Reranking: {timings['reranking']:.1f}s "
-                        f"(cross-encoder top {RERANKER_TOP_K})",
-                        f"Answering: {timings['answering']:.1f}s "
-                        f"({LLM_MODEL})",
-                    ]
-                    for line in timing_lines:
-                        st.caption(line)
-                answer_seconds = time.perf_counter() - answer_started
-                answer_label = (
-                    "Retrieving, reranking, and answering "
-                    f"({answer_seconds:.1f}s)"
-                )
-                answer_step.update(label=answer_label, state="complete")
-                answer_details = [{"kind": "caption", "text": answer_caption}]
-                answer_details.extend(
-                    {"kind": "caption", "text": line} for line in timing_lines
-                )
-                steps.append({"label": answer_label, "details": answer_details})
+                elif event[0] == "end":
+                    phase, seconds = event[1], event[2]
+                    title, detail = phase_specs[phase]
+                    phase_step.caption(detail)
+                    label = f"{title} ({seconds:.1f}s)"
+                    phase_step.update(label=label, state="complete")
+                    steps.append(
+                        {
+                            "label": label,
+                            "details": [{"kind": "caption", "text": detail}],
+                        }
+                    )
+                elif event[0] == "result":
+                    answer, sources, _ = event[1]
 
-                elapsed = max(1, int(round(time.perf_counter() - started)))
-                status.update(
-                    label=f"Thought for {elapsed} second{'s' if elapsed != 1 else ''}",
-                    state="complete",
-                )
-            except Exception as exc:
-                failed = True
-                status.update(label="Request failed", state="error")
-                answer = (
-                    f"Error during query: {type(exc).__name__}: {exc}\n\n"
-                    "If this is an MPS / out-of-memory error, restart Streamlit "
-                    "so the reranker reloads on CPU. For Ollama timeouts, try: "
-                    f'ollama run {LLM_MODEL} "hello"'
-                )
-                sources = ""
+            elapsed = max(1, int(round(time.perf_counter() - started)))
+            thinking.update(
+                label=f"Thought for {elapsed} second{'s' if elapsed != 1 else ''}",
+                state="complete",
+                expanded=True,
+            )
+        except Exception as exc:
+            failed = True
+            thinking.update(label="Request failed", state="error", expanded=True)
+            answer = (
+                f"Error during query: {type(exc).__name__}: {exc}\n\n"
+                "If this is an MPS / out-of-memory error, restart Streamlit "
+                "so the reranker reloads on CPU. For Ollama timeouts, try: "
+                f'ollama run {LLM_MODEL} "hello"'
+            )
+            sources = ""
 
         st.markdown(answer)
         if sources:

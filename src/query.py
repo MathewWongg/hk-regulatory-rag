@@ -16,6 +16,7 @@ import json
 import re
 import sys
 import time
+from collections.abc import Iterator
 
 import chromadb
 from llama_index.core import Settings, VectorStoreIndex
@@ -230,33 +231,76 @@ def format_citations(response) -> str:
     return "\n".join(lines)
 
 
-def _run_question(question: str, query_engine) -> tuple[object, dict[str, float]]:
+def iter_answer_questions(questions: list[str], query_engine) -> Iterator[tuple]:
     """
-    Run retrieve → rerank → synthesize for one question, timing each phase.
+    Answer questions while yielding phase events for live UI progress.
+
+    Phases run one at a time across all questions: retrieve every question,
+    then rerank every question, then synthesize every answer. Yields:
+      ("start", phase)          phase in retrieving | reranking | answering
+      ("end", phase, seconds)   total seconds for that phase
+      ("result", (answer, sources, timings))
 
     Uses query_engine's public retriever plus its internal postprocessor and
-    synthesizer so the three phases stay identical to query_engine.query()
-    while each one can be timed separately.
+    synthesizer so behavior stays identical to query_engine.query() while
+    each phase can be timed and shown separately.
     """
-    query_bundle = QueryBundle(query_str=question)
-    timings = {"retrieving": 0.0, "reranking": 0.0, "answering": 0.0}
+    totals = {"retrieving": 0.0, "reranking": 0.0, "answering": 0.0}
+    if not questions:
+        yield ("result", ("", "(No source chunks returned.)", totals))
+        return
 
-    started = time.perf_counter()
-    nodes = query_engine.retriever.retrieve(query_bundle)
-    timings["retrieving"] = time.perf_counter() - started
+    query_bundles = [QueryBundle(query_str=q) for q in questions]
 
+    yield ("start", "retrieving")
     started = time.perf_counter()
-    nodes = query_engine._apply_node_postprocessors(
-        nodes, query_bundle=query_bundle
+    nodes_by_question = [
+        query_engine.retriever.retrieve(query_bundle)
+        for query_bundle in query_bundles
+    ]
+    totals["retrieving"] = time.perf_counter() - started
+    yield ("end", "retrieving", totals["retrieving"])
+
+    yield ("start", "reranking")
+    started = time.perf_counter()
+    reranked_nodes = [
+        query_engine._apply_node_postprocessors(
+            nodes, query_bundle=query_bundle
+        )
+        for nodes, query_bundle in zip(nodes_by_question, query_bundles)
+    ]
+    totals["reranking"] = time.perf_counter() - started
+    yield ("end", "reranking", totals["reranking"])
+
+    yield ("start", "answering")
+    started = time.perf_counter()
+    responses = [
+        query_engine._response_synthesizer.synthesize(
+            query=query_bundle, nodes=nodes
+        )
+        for query_bundle, nodes in zip(query_bundles, reranked_nodes)
+    ]
+    totals["answering"] = time.perf_counter() - started
+    yield ("end", "answering", totals["answering"])
+
+    answers: list[str] = []
+    source_blocks: list[str] = []
+    for index, (question, response) in enumerate(
+        zip(questions, responses), start=1
+    ):
+        answer = str(response).strip()
+        citations = format_citations(response)
+        if len(questions) == 1:
+            answers.append(answer)
+            source_blocks.append(citations)
+        else:
+            answers.append(f"### {index}. {question}\n\n{answer}")
+            source_blocks.append(f"### {index}. {question}\n{citations}")
+
+    yield (
+        "result",
+        ("\n\n".join(answers), "\n\n".join(source_blocks), totals),
     )
-    timings["reranking"] = time.perf_counter() - started
-
-    started = time.perf_counter()
-    response = query_engine._response_synthesizer.synthesize(
-        query=query_bundle, nodes=nodes
-    )
-    timings["answering"] = time.perf_counter() - started
-    return response, timings
 
 
 def answer_questions(
@@ -268,28 +312,17 @@ def answer_questions(
     Returns (combined_answer, combined_sources, timings) where timings holds
     total seconds spent in "retrieving", "reranking", and "answering".
     """
-    totals = {"retrieving": 0.0, "reranking": 0.0, "answering": 0.0}
-    if not questions:
-        return "", "(No source chunks returned.)", totals
-
-    answers: list[str] = []
-    source_blocks: list[str] = []
-
-    for index, question in enumerate(questions, start=1):
-        response, timings = _run_question(question, query_engine)
-        for key in totals:
-            totals[key] += timings[key]
-        answer = str(response).strip()
-        citations = format_citations(response)
-
-        if len(questions) == 1:
-            answers.append(answer)
-            source_blocks.append(citations)
-        else:
-            answers.append(f"### {index}. {question}\n\n{answer}")
-            source_blocks.append(f"### {index}. {question}\n{citations}")
-
-    return "\n\n".join(answers), "\n\n".join(source_blocks), totals
+    result: tuple[str, str, dict[str, float]] | None = None
+    for event in iter_answer_questions(questions, query_engine):
+        if event[0] == "result":
+            result = event[1]
+    if result is None:
+        return "", "(No source chunks returned.)", {
+            "retrieving": 0.0,
+            "reranking": 0.0,
+            "answering": 0.0,
+        }
+    return result
 
 
 def answer_user_message(user_message: str, query_engine) -> tuple[str, str, list[str]]:

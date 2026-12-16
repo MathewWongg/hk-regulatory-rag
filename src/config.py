@@ -45,7 +45,7 @@ COLLECTION_NAME = "hk_regulatory"
 # ---------------------------------------------------------------------------
 CHUNK_SIZE = 256
 CHUNK_OVERLAP = 50
-SIMILARITY_TOP_K = 10  # first-stage RAG: retrieve 10 candidates from Chroma
+SIMILARITY_TOP_K = 15  # first-stage RAG: retrieve 10 candidates from Chroma
 
 # ---------------------------------------------------------------------------
 # LLM behaviour (prompting — not model training)
