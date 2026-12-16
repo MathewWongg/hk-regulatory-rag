@@ -15,12 +15,14 @@ import ast
 import json
 import re
 import sys
+import time
 
 import chromadb
 from llama_index.core import Settings, VectorStoreIndex
 from llama_index.core.postprocessor import SentenceTransformerRerank
 from llama_index.core.prompts import PromptTemplate
 from llama_index.core.query_engine import RetrieverQueryEngine
+from llama_index.core.schema import QueryBundle
 from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.llms.ollama import Ollama
 from llama_index.vector_stores.chroma import ChromaVectorStore
@@ -228,20 +230,55 @@ def format_citations(response) -> str:
     return "\n".join(lines)
 
 
-def answer_questions(questions: list[str], query_engine) -> tuple[str, str]:
+def _run_question(question: str, query_engine) -> tuple[object, dict[str, float]]:
+    """
+    Run retrieve → rerank → synthesize for one question, timing each phase.
+
+    Uses query_engine's public retriever plus its internal postprocessor and
+    synthesizer so the three phases stay identical to query_engine.query()
+    while each one can be timed separately.
+    """
+    query_bundle = QueryBundle(query_str=question)
+    timings = {"retrieving": 0.0, "reranking": 0.0, "answering": 0.0}
+
+    started = time.perf_counter()
+    nodes = query_engine.retriever.retrieve(query_bundle)
+    timings["retrieving"] = time.perf_counter() - started
+
+    started = time.perf_counter()
+    nodes = query_engine._apply_node_postprocessors(
+        nodes, query_bundle=query_bundle
+    )
+    timings["reranking"] = time.perf_counter() - started
+
+    started = time.perf_counter()
+    response = query_engine._response_synthesizer.synthesize(
+        query=query_bundle, nodes=nodes
+    )
+    timings["answering"] = time.perf_counter() - started
+    return response, timings
+
+
+def answer_questions(
+    questions: list[str], query_engine
+) -> tuple[str, str, dict[str, float]]:
     """
     Run retrieve → rerank → generate for each question, then combine.
 
-    Returns (combined_answer, combined_sources).
+    Returns (combined_answer, combined_sources, timings) where timings holds
+    total seconds spent in "retrieving", "reranking", and "answering".
     """
+    totals = {"retrieving": 0.0, "reranking": 0.0, "answering": 0.0}
     if not questions:
-        return "", "(No source chunks returned.)"
+        return "", "(No source chunks returned.)", totals
 
     answers: list[str] = []
     source_blocks: list[str] = []
 
     for index, question in enumerate(questions, start=1):
-        response = query_engine.query(question)
+        response, timings = _run_question(question, query_engine)
+        for key in totals:
+            totals[key] += timings[key]
         answer = str(response).strip()
         citations = format_citations(response)
 
@@ -252,7 +289,7 @@ def answer_questions(questions: list[str], query_engine) -> tuple[str, str]:
             answers.append(f"### {index}. {question}\n\n{answer}")
             source_blocks.append(f"### {index}. {question}\n{citations}")
 
-    return "\n\n".join(answers), "\n\n".join(source_blocks)
+    return "\n\n".join(answers), "\n\n".join(source_blocks), totals
 
 
 def answer_user_message(user_message: str, query_engine) -> tuple[str, str, list[str]]:
@@ -262,7 +299,7 @@ def answer_user_message(user_message: str, query_engine) -> tuple[str, str, list
     Returns (combined_answer, combined_sources, questions).
     """
     questions = decompose_query(user_message)
-    answer, sources = answer_questions(questions, query_engine)
+    answer, sources, _ = answer_questions(questions, query_engine)
     return answer, sources, questions
 
 
@@ -312,7 +349,7 @@ def main() -> None:
                 print(f"Single question: {questions[0]}")
 
             print(f"Retrieving and answering {len(questions)} question(s)...")
-            answer, sources = answer_questions(questions, query_engine)
+            answer, sources, _ = answer_questions(questions, query_engine)
         except Exception as exc:
             # Common on slow Macs: httpx.ReadTimeout while Ollama loads the LLM
             print("\nERROR talking to Ollama:", type(exc).__name__, "-", exc)

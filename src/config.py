@@ -43,7 +43,7 @@ COLLECTION_NAME = "hk_regulatory"
 # ---------------------------------------------------------------------------
 # Chunking & retrieval
 # ---------------------------------------------------------------------------
-CHUNK_SIZE = 512
+CHUNK_SIZE = 256
 CHUNK_OVERLAP = 50
 SIMILARITY_TOP_K = 10  # first-stage RAG: retrieve 10 candidates from Chroma
 
